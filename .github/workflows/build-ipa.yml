@@ -1,0 +1,29 @@
+name: Build Cyanide IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+jobs:
+  build:
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Build unsigned Release IPA
+        run: |
+          chmod +x build.sh scripts/*.sh
+          ./build.sh
+          cp -L build/Cyanide.ipa Cyanide.ipa
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v7
+        with:
+          path: Cyanide.ipa
+          archive: false
