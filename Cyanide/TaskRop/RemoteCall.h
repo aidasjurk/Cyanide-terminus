@@ -134,6 +134,10 @@ bool remote_call_uses_vphone_bridge(void);
 void remote_call_set_duo_session(pid_t pid);
 void remote_call_clear_duo_session(void);
 bool remote_call_duo_session_active(void);
+// YES when the live Duo general session is parked on the target's main
+// thread. Callers that ordinarily dispatch to the main thread must then run
+// the selector directly on that thread instead of waiting on its run loop.
+bool remote_call_duo_session_target_is_main(void);
 int remote_call_set_stable_timeout_floor_ms(int timeoutMS);
 RemoteCallInitFailure remote_call_last_init_failure(void);
 uint32_t remote_call_last_init_failure_pid(void);

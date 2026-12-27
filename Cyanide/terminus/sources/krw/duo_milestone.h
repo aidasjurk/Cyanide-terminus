@@ -190,6 +190,9 @@ FOUNDATION_EXPORT void krw_duo_general_session_stop(void);
 FOUNDATION_EXPORT BOOL krw_duo_general_session_active(void);
 FOUNDATION_EXPORT pid_t krw_duo_general_session_pid(void);
 FOUNDATION_EXPORT uint64_t krw_duo_general_session_generation(void);
+/// YES while the live general session's remote thread is SpringBoard's main
+/// thread (currently the iPhone18,1/24A446 compatibility route).
+FOUNDATION_EXPORT BOOL krw_duo_general_session_target_is_main(void);
 FOUNDATION_EXPORT BOOL krw_duo_general_call_name(
     const char *name, const uint64_t * _Nullable args,
     uint64_t * _Nullable result, NSError **error);

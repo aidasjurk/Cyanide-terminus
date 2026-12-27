@@ -10379,6 +10379,11 @@ static RCDuoGeneralSessionState gRCDuoGeneral;
 static pthread_once_t gRCDuoGeneralInitOnce = PTHREAD_ONCE_INIT;
 static __strong krw_log_block_t gRCDuoGeneralLogger;
 static _Atomic uint64_t gRCDuoGeneralGeneration = 0;
+// YES while the live general session is parked on SpringBoard's main thread.
+// iPhone18,1 has no validated non-main target thread: the one-shot 17pro path
+// uses the head (main) thread, so route the persistent session through the
+// same thread and let remote_objc invoke main-thread dispatches directly.
+static _Atomic bool gRCDuoGeneralTargetIsMain = false;
 
 static void RCDuoGeneralInitOnce(void) {
     pthread_mutex_init(&gRCDuoGeneral.apiMutex, NULL);
@@ -11442,11 +11447,21 @@ cleanup:
     return success;
 }
 
+static BOOL RCDuoGeneralTargetShouldUseMainThread(void) {
+    return KRWDuoSystemValueEquals("hw.machine", "iPhone18,1") &&
+           KRWDuoSystemValueEquals("kern.osversion", "24A446");
+}
+
 static void *RCDuoGeneralThreadMain(void *argument) {
     (void)argument;
     NSError *error = nil;
-    BOOL ok = RCRunDuoRemoteCall(NO, NO, NO, YES, YES, nil, NULL,
+    BOOL targetNonMain = !RCDuoGeneralTargetShouldUseMainThread();
+    atomic_store_explicit(&gRCDuoGeneralTargetIsMain, !targetNonMain,
+                          memory_order_release);
+    BOOL ok = RCRunDuoRemoteCall(NO, NO, NO, YES, targetNonMain, nil, NULL,
                                  gRCDuoGeneralLogger, &error);
+    atomic_store_explicit(&gRCDuoGeneralTargetIsMain, false,
+                          memory_order_release);
 
     pthread_mutex_lock(&gRCDuoGeneral.mutex);
     if (!gRCDuoGeneral.everReady) {
@@ -11488,6 +11503,8 @@ BOOL krw_duo_general_session_start(krw_log_block_t logger,
     gRCDuoGeneral.targetPID = 0;
     gRCDuoGeneral.generation = 0;
     gRCDuoGeneralLogger = logger;
+    atomic_store_explicit(&gRCDuoGeneralTargetIsMain, false,
+                          memory_order_release);
     int createResult = pthread_create(&gRCDuoGeneral.thread, NULL,
                                       RCDuoGeneralThreadMain, NULL);
     if (createResult != 0) {
@@ -11553,6 +11570,8 @@ void krw_duo_general_session_stop(void) {
     gRCDuoGeneral.commandDone = YES;
     pthread_cond_broadcast(&gRCDuoGeneral.cond);
     pthread_mutex_unlock(&gRCDuoGeneral.mutex);
+    atomic_store_explicit(&gRCDuoGeneralTargetIsMain, false,
+                          memory_order_release);
     gRCDuoGeneralLogger = nil;
     pthread_mutex_unlock(&gRCDuoGeneral.apiMutex);
 }
@@ -11581,6 +11600,11 @@ uint64_t krw_duo_general_session_generation(void) {
     uint64_t generation = gRCDuoGeneral.generation;
     pthread_mutex_unlock(&gRCDuoGeneral.mutex);
     return generation;
+}
+
+BOOL krw_duo_general_session_target_is_main(void) {
+    return atomic_load_explicit(&gRCDuoGeneralTargetIsMain,
+                                memory_order_acquire);
 }
 
 static BOOL RCDuoGeneralSubmit(RCDuoGeneralCommandKind kind, const char *name,

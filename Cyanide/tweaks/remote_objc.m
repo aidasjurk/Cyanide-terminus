@@ -52,11 +52,25 @@ static uint64_t gRoundTripCount = 0;
 static uint64_t gMainCallCount = 0;
 static uint64_t gMainWaitUS = 0;
 
+// YES while the Duo general session is parked on the target's main thread
+// (the iPhone18,1 compatibility route). In that mode there is no separate
+// main run loop to hand work to: the remote thread *is* main, so a
+// performSelectorOnMainThread:waitUntilDone:YES would wait on a thread that is
+// executing this very remote call. Run the invocation directly instead.
+static inline bool r_remote_target_is_main(void)
+{
+    return remote_call_duo_session_target_is_main();
+}
+
 // Sends a prepared invocation to SpringBoard's main thread and waits.
 static void r_invoke_on_main_wait(uint64_t inv, uint64_t performSel, uint64_t invokeSel)
 {
     uint64_t t0 = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
-    r_msg(inv, performSel, invokeSel, 0, 1, 0);
+    if (r_remote_target_is_main()) {
+        r_msg(inv, invokeSel, 0, 0, 0, 0);
+    } else {
+        r_msg(inv, performSel, invokeSel, 0, 1, 0);
+    }
     uint64_t t1 = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
     __atomic_fetch_add(&gMainCallCount, 1, __ATOMIC_RELAXED);
     __atomic_fetch_add(&gMainWaitUS, (t1 - t0) / 1000, __ATOMIC_RELAXED);
@@ -392,6 +406,21 @@ uint64_t r_msg(uint64_t obj, uint64_t sel,
                uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3)
 {
     if (!obj || !sel) { t_r_last_ok = false; return 0; }
+    // Direct callers (darksword_layout, statbar, ...) use the
+    // performSelectorOnMainThread:withObject:waitUntilDone: primitive
+    // themselves.  When the session's remote thread *is* main, re-target the
+    // queued selector directly; a waitUntilDone:YES would block on a run loop
+    // that this very thread is executing.
+    if (r_remote_target_is_main()) {
+        static uint64_t performMainSel = 0;
+        if (!performMainSel) {
+            performMainSel = r_sel(
+                "performSelectorOnMainThread:withObject:waitUntilDone:");
+        }
+        if (performMainSel && sel == performMainSel) {
+            return r_msg(obj, a0, a1, 0, 0, 0);
+        }
+    }
     return r_call_stable(R_TIMEOUT, "objc_msgSend",
                          obj, sel, a0, a1, a2, a3, 0, 0);
 }
@@ -574,6 +603,10 @@ static int gInvKeepNext = 0;
 static void r_release_on_main_async(uint64_t obj)
 {
     if (!obj) return;
+    if (r_remote_target_is_main()) {
+        r_msg(obj, r_sel("release"), 0, 0, 0, 0);
+        return;
+    }
     r_msg(obj, r_sel("performSelectorOnMainThread:withObject:waitUntilDone:"),
           r_sel("release"), 0, 0, 0);
 }
@@ -971,7 +1004,11 @@ static bool r_msg2_main_async_args(uint64_t obj, const char *selName,
         return false;
     }
 
-    r_msg(inv, performSel, invokeSel, 0, 0, 0);
+    if (r_remote_target_is_main()) {
+        r_msg(inv, invokeSel, 0, 0, 0, 0);
+    } else {
+        r_msg(inv, performSel, invokeSel, 0, 0, 0);
+    }
     bool ok = t_r_last_ok;
     t_r_async_maybe_ran = !ok;
     if (!ok) printf("[R_OBJC] async main-thread dispatch failed (completion unknown)\n");
@@ -1173,6 +1210,11 @@ out:
 uint64_t r_perform_main(uint64_t obj, uint64_t sel, uint64_t object, bool wait)
 {
     if (!r_is_objc_ptr(obj) || !sel) return 0;
+    if (r_remote_target_is_main()) {
+        // The session's remote thread is already SpringBoard's main thread;
+        // performSelectorOnMainThread:waitUntilDone:YES would deadlock there.
+        return r_msg(obj, sel, object, 0, 0, 0);
+    }
     if (remote_call_uses_vphone_bridge()) {
         return r_msg_main(obj, sel, object, 0, 0, 0);
     }

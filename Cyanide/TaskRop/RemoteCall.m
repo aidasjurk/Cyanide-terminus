@@ -948,6 +948,11 @@ void remote_call_clear_duo_session(void) {
 bool remote_call_duo_session_active(void) {
     return atomic_load_explicit(&g_rc_duo_active, memory_order_acquire);
 }
+
+bool remote_call_duo_session_target_is_main(void) {
+    return remote_call_duo_session_active() &&
+           krw_duo_general_session_target_is_main();
+}
 static uint64_t g_rc_total_calls = 0;
 
 uint64_t remote_call_total_calls(void)
